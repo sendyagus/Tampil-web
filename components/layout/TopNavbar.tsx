@@ -1,0 +1,86 @@
+"use client";
+
+import Link from "next/link";
+import { usePathname } from "next/navigation";
+import { Database, GraduationCap, ShieldCheck, UserCog } from "lucide-react";
+
+interface TopNavbarProps {
+  onLoginClick?: () => void;
+}
+
+export function TopNavbar({ onLoginClick }: TopNavbarProps) {
+  const pathname = usePathname();
+  const isAdmin = pathname.startsWith("/admin");
+  const isSpecs = pathname.startsWith("/specs");
+  const isStudent = !isAdmin && !isSpecs;
+
+  return (
+    <header className="sticky top-0 z-40 bg-slate-900 text-white border-b border-slate-800 shadow-md">
+      <div className="max-w-none px-6 h-14 flex items-center justify-between gap-3">
+        <Link href="/dashboard" className="flex items-center gap-3">
+          <div className="w-9 h-9 rounded-xl bg-tampil-primary-grad flex items-center justify-center font-extrabold text-lg tracking-tight shadow">
+            T
+          </div>
+          <div>
+            <div className="flex items-center gap-2">
+              <span className="font-bold tracking-tight text-sm sm:text-base">
+                TAMPIL
+              </span>
+            </div>
+            <p className="text-[11px] text-slate-400">AI Communication Coach</p>
+          </div>
+        </Link>
+
+        {/* Mode Switcher Tabs */}
+        <nav
+          aria-label="Mode Aplikasi"
+          className="flex items-center bg-slate-800 p-1 rounded-xl border border-slate-700"
+        >
+          <Link
+            href="/dashboard"
+            className={`px-3 py-1.5 rounded-lg text-xs sm:text-sm font-semibold transition flex items-center gap-1.5 ${
+              isStudent
+                ? "bg-indigo-600 text-white shadow"
+                : "text-slate-300 hover:text-white"
+            }`}
+          >
+            <GraduationCap className="w-4 h-4" />
+            <span>Student App</span>
+          </Link>
+          <Link
+            href="/admin"
+            className={`px-3 py-1.5 rounded-lg text-xs sm:text-sm font-semibold transition flex items-center gap-1.5 ${
+              isAdmin
+                ? "bg-indigo-600 text-white shadow"
+                : "text-slate-300 hover:text-white"
+            }`}
+          >
+            <ShieldCheck className="w-4 h-4" />
+            <span>Admin CMS</span>
+          </Link>
+          <Link
+            href="/specs"
+            className={`px-3 py-1.5 rounded-lg text-xs sm:text-sm font-semibold transition flex items-center gap-1.5 ${
+              isSpecs
+                ? "bg-indigo-600 text-white shadow"
+                : "text-slate-300 hover:text-white"
+            }`}
+          >
+            <Database className="w-4 h-4" />
+            <span>PRD &amp; Prisma</span>
+          </Link>
+        </nav>
+
+        <div className="flex items-center gap-2">
+          <button
+            onClick={onLoginClick}
+            className="text-xs font-medium px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 flex items-center gap-1.5 transition"
+          >
+            <UserCog className="w-3.5 h-3.5 text-cyan-400" />
+            login
+          </button>
+        </div>
+      </div>
+    </header>
+  );
+}

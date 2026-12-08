@@ -1,5 +1,6 @@
 import type { Metadata } from "next";
 import { Plus_Jakarta_Sans, JetBrains_Mono } from "next/font/google";
+import { TampilProvider } from "@/components/providers/TampilProvider";
 import "./globals.css";
 
 const plusJakarta = Plus_Jakarta_Sans({
@@ -16,7 +17,8 @@ const jetbrainsMono = JetBrains_Mono({
 
 export const metadata: Metadata = {
   title: "TAMPIL — AI Communication Coach (Web Edition v2.0)",
-  description: "Platform latihan komunikasi mahasiswa berbasis AI dengan Next.js, Tailwind CSS, PostgreSQL, dan Prisma ORM.",
+  description:
+    "Platform latihan komunikasi mahasiswa berbasis AI dengan Next.js, Tailwind CSS, PostgreSQL, dan Prisma ORM.",
 };
 
 export default function RootLayout({
@@ -25,9 +27,12 @@ export default function RootLayout({
   children: React.ReactNode;
 }) {
   return (
-    <html lang="id" className={`${plusJakarta.variable} ${jetbrainsMono.variable} scroll-smooth`}>
+    <html
+      lang="id"
+      className={`${plusJakarta.variable} ${jetbrainsMono.variable} scroll-smooth`}
+    >
       <body className="min-h-screen flex flex-col font-sans selection:bg-indigo-600 selection:text-white">
-        {children}
+        <TampilProvider>{children}</TampilProvider>
       </body>
     </html>
   );
