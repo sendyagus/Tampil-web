@@ -1,13 +1,21 @@
-import { NextResponse } from "next/server";
+import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
+import type { AdminApiResponse, CaseStudy, RecentSessionItem } from "@/types";
+import { normalizeAiFeedback, normalizeKeyPoints } from "@/lib/api-normalizers";
 
-export async function GET() {
+export async function GET(req: NextRequest) {
+  const requestPath = req.nextUrl.pathname;
+  const requestId = req.headers.get("x-request-id") ?? undefined;
+
   try {
-    const totalUsers = await prisma.user.count();
-    const totalSessions = await prisma.testSession.count();
-    const totalUnits = await prisma.unit.count();
-    const totalLessons = await prisma.lesson.count();
-    const totalCases = await prisma.caseStudy.count();
+    const [totalUsers, totalSessions, totalUnits, totalLessons, totalCases] =
+      await Promise.all([
+        prisma.user.count(),
+        prisma.testSession.count(),
+        prisma.unit.count(),
+        prisma.lesson.count(),
+        prisma.caseStudy.count(),
+      ]);
 
     const units = await prisma.unit.findMany({
       orderBy: { urutan: "asc" },
@@ -18,11 +26,16 @@ export async function GET() {
       },
     });
 
-    const caseStudies = await prisma.caseStudy.findMany({
+    const rawCaseStudies = await prisma.caseStudy.findMany({
       orderBy: { createdAt: "desc" },
     });
 
-    const recentSessions = await prisma.testSession.findMany({
+    const caseStudies: CaseStudy[] = rawCaseStudies.map((cs) => ({
+      ...cs,
+      keyPoints: normalizeKeyPoints(cs.keyPoints),
+    }));
+
+    const rawRecentSessions = await prisma.testSession.findMany({
       take: 5,
       orderBy: { createdAt: "desc" },
       include: {
@@ -32,8 +45,22 @@ export async function GET() {
       },
     });
 
-    return NextResponse.json({
+    const recentSessions: RecentSessionItem[] = rawRecentSessions.map((session) => ({
+      id: session.id,
+      createdAt: session.createdAt,
+      user: session.user,
+      caseStudy: session.caseStudy,
+      result: session.result
+        ? {
+            ...session.result,
+            aiFeedback: normalizeAiFeedback(session.result.aiFeedback),
+          }
+        : null,
+    }));
+
+    const response: AdminApiResponse = {
       success: true,
+      message: "Data admin berhasil dimuat.",
       data: {
         stats: {
           totalUsers,
@@ -46,24 +73,51 @@ export async function GET() {
         caseStudies,
         recentSessions,
       },
-    });
-  } catch (error) {
-    console.warn("Admin DB query fallback:", error);
-    return NextResponse.json({
-      success: true,
-      isFallback: true,
-      data: {
-        stats: {
-          totalUsers: 148,
-          totalSessions: 512,
-          totalUnits: 3,
-          totalLessons: 15,
-          totalCases: 4,
-        },
-        units: [],
-        caseStudies: [],
-        recentSessions: [],
+      meta: {
+        isFallback: false,
+        path: requestPath,
+        ...(requestId ? { requestId } : {}),
       },
-    });
+    };
+
+    return NextResponse.json(response, { status: 200 });
+  } catch (error: unknown) {
+    if (process.env.ENABLE_MOCK_FALLBACK === "true") {
+      console.warn("Admin DB query fallback:", error);
+      const fallbackResponse: AdminApiResponse = {
+        success: true,
+        message: "Data admin dimuat menggunakan mode fallback.",
+        data: {
+          stats: {
+            totalUsers: 148,
+            totalSessions: 512,
+            totalUnits: 3,
+            totalLessons: 15,
+            totalCases: 4,
+          },
+          units: [],
+          caseStudies: [],
+          recentSessions: [],
+        },
+        meta: {
+          isFallback: true,
+          path: requestPath,
+          ...(requestId ? { requestId } : {}),
+        },
+      };
+      return NextResponse.json(fallbackResponse, { status: 200 });
+    }
+
+    console.error("Admin DB query failed:", error);
+    const errMessage =
+      error instanceof Error
+        ? error.message
+        : "Gagal mengambil data admin dari database.";
+    const errorResponse: AdminApiResponse = {
+      success: false,
+      message: errMessage,
+      data: null,
+    };
+    return NextResponse.json(errorResponse, { status: 500 });
   }
 }

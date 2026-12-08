@@ -11,6 +11,11 @@ import type {
 } from "./entities";
 
 /**
+ * Representasi publik User tanpa field sensitif (passwordHash)
+ */
+export type PublicUser = Omit<User, "passwordHash">;
+
+/**
  * Standard API Response envelope
  * Digunakan secara konsisten di seluruh route API TAMPIL
  */
@@ -37,10 +42,10 @@ export type AdminApiResponse = ApiResponse<AdminData>;
  * Data response untuk route GET /api/student/data
  */
 export interface StudentData {
-  user: User | null;
-  units?: Unit[];
-  caseStudies?: CaseStudy[];
-  testSessions?: TestSession[];
+  user: PublicUser | null;
+  units: Unit[];
+  caseStudies: CaseStudy[];
+  testSessions: TestSession[];
 }
 
 export type StudentApiResponse = ApiResponse<StudentData>;

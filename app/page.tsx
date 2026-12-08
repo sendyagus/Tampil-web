@@ -32,6 +32,7 @@ import {
   Check,
   BookOpen,
 } from "lucide-react";
+import type { TestSubmitApiResponse } from "@/types";
 
 interface KeyPoint {
   label: string;
@@ -482,8 +483,8 @@ export default function HomeApp() {
           duration: Math.max(25, recordDuration),
         }),
       });
-      const data = await res.json();
-      if (data.success) {
+      const data = (await res.json()) as TestSubmitApiResponse;
+      if (res.ok && data.success && data.data) {
         setCalculatedResult(data.data);
         setUser((prev) => ({
           ...prev,
