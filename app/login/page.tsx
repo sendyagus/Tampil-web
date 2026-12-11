@@ -27,6 +27,7 @@ export default function LoginPage() {
       const payload = (await response.json().catch(() => null)) as {
         success?: boolean;
         message?: string;
+        data?: { role?: string; redirectTo?: string } | null;
       } | null;
       if (!response.ok || !payload?.success) {
         setError(
@@ -35,7 +36,11 @@ export default function LoginPage() {
         );
         return;
       }
-      router.push("/dashboard");
+      // Role terdeteksi otomatis oleh server: admin ke /admin,
+      // student ke /dashboard. Tujuan dibatasi daftar yang dikenal.
+      const redirectTo =
+        payload.data?.redirectTo === "/admin" ? "/admin" : "/dashboard";
+      router.push(redirectTo);
       router.refresh();
     } catch {
       setError("Tidak dapat terhubung ke server. Silakan coba lagi.");
@@ -55,7 +60,8 @@ export default function LoginPage() {
             Selamat datang di TAMPIL
           </h1>
           <p className="mt-2 text-sm leading-relaxed text-slate-500">
-            Masuk untuk melanjutkan latihan komunikasi dan melihat progresmu.
+            Masuk dengan akun TAMPIL-mu — kamu akan diarahkan otomatis
+            sesuai peran akunmu.
           </p>
         </div>
 

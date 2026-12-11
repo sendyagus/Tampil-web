@@ -268,7 +268,7 @@ export function AdminDashboard({
           ? (json as Record<string, unknown>)
           : {};
       if (res.status === 401) {
-        router.push("/admin/login");
+        router.push("/login");
         return;
       }
       if (res.ok && record.success === true && record.data) {
@@ -307,7 +307,7 @@ export function AdminDashboard({
       // Tetap arahkan ke login; sesi di server mungkin sudah berakhir.
     } finally {
       setBusy(null);
-      router.push("/admin/login");
+      router.push("/login");
       router.refresh();
     }
   }
@@ -337,7 +337,7 @@ export function AdminDashboard({
       const message =
         typeof record.message === "string" ? record.message : null;
       if (res.status === 401) {
-        router.push("/admin/login");
+        router.push("/login");
         return false;
       }
       if (!res.ok || record.success === false) {

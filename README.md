@@ -10,9 +10,10 @@ motivasi belajar.
 
 ## Fitur
 
-- **Akun & sesi login** — daftar/masuk sebagai siswa, halaman admin terpisah
-  untuk pengelola konten, serta persetujuan (consent) terpisah untuk syarat
-  layanan, perekaman suara, dan pemrosesan AI pihak ketiga.
+- **Akun & sesi login** — satu halaman login untuk semua: role terdeteksi
+  otomatis dari akun, student diarahkan ke dashboard dan admin ke panel
+  pengelola konten. Persetujuan (consent) terpisah untuk syarat layanan,
+  perekaman suara, dan pemrosesan AI pihak ketiga.
 - **Dashboard siswa** — ringkasan XP, level (Pemula < 200 XP, Menengah
   200–799 XP, Profesional ≥ 800 XP), streak, sisa kuota harian, dan progres
   belajar.

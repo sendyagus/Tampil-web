@@ -6,7 +6,7 @@ import { AdminDashboard } from "@/components/admin/AdminDashboard";
 export default async function AdminPage() {
   const admin = await getSessionAdmin();
   if (!admin) {
-    redirect("/admin/login");
+    redirect("/login");
   }
 
   return <AdminDashboard adminName={admin.nama} adminEmail={admin.email} />;
