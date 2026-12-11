@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import type {
   CaseStudy,
   Lesson,
@@ -10,79 +10,83 @@ import type {
   UserProfileState,
 } from "@/types";
 import {
-  INITIAL_CASES,
-  INITIAL_LESSONS,
-  INITIAL_UNITS,
-  INITIAL_USER_PROFILE,
-} from "@/lib/mock-data";
-import {
   mapStudentDataToUserProfile,
   mapUnitsToLessons,
   normalizeUnitsWithDefaults,
 } from "@/lib/communication-helpers";
 
+/**
+ * State awal yang jujur sebelum data asli dimuat dari server.
+ * Tidak ada data contoh/mock yang ditampilkan seolah-olah data pengguna;
+ * selama memuat, komponen menampilkan state loading, dan bila gagal,
+ * pesan error dari `studentError`.
+ */
+const EMPTY_USER_PROFILE: UserProfileState = {
+  nama: "",
+  status: "",
+  goals: [],
+  birthYear: 0,
+  isAdult: false,
+  xp: 0,
+  streak: 0,
+  confidenceInitial: 0,
+  confidenceCurrent: 0,
+  sessionsLeft: 0,
+  sessionsMax: 0,
+  aiLeft: 0,
+  aiMax: 0,
+  consents: {
+    terms: false,
+    voice: false,
+    ai: false,
+  },
+};
+
 export function useStudentData() {
-  const [user, setUser] = useState<UserProfileState>(INITIAL_USER_PROFILE);
-  const [units, setUnits] = useState<Unit[]>(INITIAL_UNITS);
-  const [lessons, setLessons] = useState<Lesson[]>(INITIAL_LESSONS);
-  const [caseStudies, setCaseStudies] = useState<CaseStudy[]>(INITIAL_CASES);
+  const [user, setUser] = useState<UserProfileState>(EMPTY_USER_PROFILE);
+  const [units, setUnits] = useState<Unit[]>([]);
+  const [lessons, setLessons] = useState<Lesson[]>([]);
+  const [caseStudies, setCaseStudies] = useState<CaseStudy[]>([]);
   const [testSessions, setTestSessions] = useState<TestSession[]>([]);
   const [isLoadingStudent, setIsLoadingStudent] = useState<boolean>(true);
   const [studentError, setStudentError] = useState<string | null>(null);
 
-  useEffect(() => {
-    const controller = new AbortController();
+  const refreshStudentData = useCallback(async () => {
+    setIsLoadingStudent(true);
+    try {
+      const res = await fetch("/api/student/data", { cache: "no-store" });
+      const json = (await res.json()) as StudentApiResponse;
 
-    async function fetchStudentData() {
-      try {
-        const res = await fetch("/api/student/data", {
-          signal: controller.signal,
-        });
-        const json = (await res.json()) as StudentApiResponse;
-
-        if (res.ok && json.success && json.data) {
-          if (json.data.user) {
-            const apiUser = json.data.user;
-            setUser((prev) => mapStudentDataToUserProfile(apiUser, prev));
-          }
-          if (json.data.units.length > 0) {
-            const normalizedUnits = normalizeUnitsWithDefaults(json.data.units);
-            setUnits(normalizedUnits);
-            const mappedLessons = mapUnitsToLessons(normalizedUnits);
-            if (mappedLessons.length > 0) {
-              setLessons(mappedLessons);
-            }
-          }
-          if (json.data.caseStudies.length > 0) {
-            setCaseStudies(json.data.caseStudies);
-          }
-          setTestSessions(json.data.testSessions);
-          setStudentError(null);
+      if (res.ok && json.success && json.data) {
+        if (json.data.user) {
+          setUser(mapStudentDataToUserProfile(json.data.user, EMPTY_USER_PROFILE));
         } else {
-          setStudentError(json.message || "Gagal memuat data mahasiswa.");
+          setUser(EMPTY_USER_PROFILE);
         }
-      } catch (err: unknown) {
-        if (err instanceof DOMException && err.name === "AbortError") {
-          return;
-        }
-        const message =
-          err instanceof Error
-            ? err.message
-            : "Tidak dapat terhubung ke server data mahasiswa.";
-        setStudentError(message);
-      } finally {
-        if (!controller.signal.aborted) {
-          setIsLoadingStudent(false);
-        }
+        const normalizedUnits = normalizeUnitsWithDefaults(json.data.units ?? []);
+        setUnits(normalizedUnits);
+        setLessons(mapUnitsToLessons(normalizedUnits));
+        setCaseStudies(json.data.caseStudies ?? []);
+        setTestSessions(json.data.testSessions ?? []);
+        setStudentError(null);
+      } else {
+        setStudentError(json.message || "Gagal memuat data mahasiswa.");
       }
+    } catch (err: unknown) {
+      const message =
+        err instanceof Error
+          ? err.message
+          : "Tidak dapat terhubung ke server data mahasiswa.";
+      setStudentError(message);
+    } finally {
+      setIsLoadingStudent(false);
     }
-
-    void fetchStudentData();
-
-    return () => {
-      controller.abort();
-    };
   }, []);
+
+  useEffect(() => {
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- sinkronisasi/fetch awal yang disengaja
+    void refreshStudentData();
+  }, [refreshStudentData]);
 
   return {
     user,
@@ -94,5 +98,6 @@ export function useStudentData() {
     testSessions,
     isLoadingStudent,
     studentError,
+    refreshStudentData,
   };
 }

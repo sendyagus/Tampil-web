@@ -37,6 +37,8 @@ interface CommunicationTestTabProps {
   onStartRecording: () => void;
   onStopRecording: () => void;
   onRetake: () => void;
+  /** Opsional: kirim ulang rekaman terakhir ke STT tanpa merekam ulang. */
+  onRetryTranscribe?: () => void;
   onSubmitAnalysis: () => void;
   onOpenAiFeedback: () => void;
   onFinishAndReset: () => void;
@@ -73,6 +75,7 @@ export function CommunicationTestTab({
   onStartRecording,
   onStopRecording,
   onRetake,
+  onRetryTranscribe,
   onSubmitAnalysis,
   onOpenAiFeedback,
   onFinishAndReset,
@@ -135,6 +138,7 @@ export function CommunicationTestTab({
           isSubmittingTest={isSubmittingTest}
           onChangeTranscript={onChangeTranscript}
           onRetake={onRetake}
+          onRetryTranscribe={onRetryTranscribe}
           onSubmitAnalysis={onSubmitAnalysis}
         />
       )}

@@ -20,6 +20,8 @@ interface TranscriptReviewStepProps {
   onChangeTranscript: (value: string) => void;
   onRetake: () => void;
   onSubmitAnalysis: () => void;
+  /** Opsional: kirim ulang rekaman terakhir ke STT tanpa merekam ulang. */
+  onRetryTranscribe?: () => void;
 }
 
 export function TranscriptReviewStep({
@@ -33,6 +35,7 @@ export function TranscriptReviewStep({
   onChangeTranscript,
   onRetake,
   onSubmitAnalysis,
+  onRetryTranscribe,
 }: TranscriptReviewStepProps) {
   return (
     <div className="card-tampil p-6 sm:p-8 space-y-6">
@@ -65,9 +68,19 @@ export function TranscriptReviewStep({
             <p className="font-bold">Speech-to-Text belum berhasil</p>
             <p>{sttError}</p>
             <p className="text-amber-800">
-              Anda tetap dapat mengetik/memperbaiki transkrip secara manual di
-              bawah, lalu lanjut analisis.
+              Transkrip tidak dibuat secara otomatis. Anda dapat mencoba
+              transkripsi lagi, merekam ulang, atau mengetik transkrip
+              secara manual di bawah, lalu lanjut analisis.
             </p>
+            {onRetryTranscribe && (
+              <button
+                onClick={onRetryTranscribe}
+                className="btn-outlined-tampil text-xs flex items-center gap-1.5 mt-1"
+              >
+                <RotateCcw className="w-3.5 h-3.5" />
+                <span>Coba Transkripsi Lagi</span>
+              </button>
+            )}
           </div>
         </div>
       )}
@@ -87,6 +100,11 @@ export function TranscriptReviewStep({
           <div className="space-y-0.5">
             <p className="font-bold">Gagal memproses analisis</p>
             <p>{submitError}</p>
+            <p className="text-rose-800">
+              Tidak ada hasil yang ditampilkan untuk percobaan ini. Periksa
+              transkrip Anda, lalu tekan tombol &quot;Proses Analisis &amp;
+              Rumus CI&quot; di bawah untuk mencoba lagi.
+            </p>
           </div>
         </div>
       )}

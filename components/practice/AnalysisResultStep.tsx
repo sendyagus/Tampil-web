@@ -20,19 +20,29 @@ export function AnalysisResultStep({
   onFinish,
 }: AnalysisResultStepProps) {
   const aspectScores = [
-    { label: "1. Kelancaran Jeda (20%)", value: result.metrics.skorJeda },
-    { label: "2. Kebersihan Ucapan (20%)", value: result.metrics.skorFiller },
-    { label: "3. Tempo Bicara (20%)", value: result.metrics.skorTempo },
-    { label: "4. Cakupan Isi (25%)", value: result.metrics.skorCakupan },
-    { label: "5. Struktur (15%)", value: result.metrics.skorStruktur },
+    { label: "1. Kelancaran Jeda (30%)", value: result.metrics.skorJeda },
+    { label: "2. Kebersihan Ucapan (25%)", value: result.metrics.skorFiller },
+    { label: "3. Cakupan Isi (20%)", value: result.metrics.skorCakupan },
+    { label: "4. Tempo Bicara (15%)", value: result.metrics.skorTempo },
+    { label: "5. Struktur (10%)", value: result.metrics.skorStruktur },
   ];
+
+  // Bila kuota feedback AI habis, server mengisi aiFeedback hanya dengan
+  // catatan jujur (tanpa kekuatan/rekomendasi). Catatan itu ditampilkan
+  // apa adanya, bukan sebagai daftar kelemahan dari AI.
+  const feedback = result.aiFeedback;
+  const hanyaCatatanKuota =
+    !!feedback &&
+    feedback.strengths.length === 0 &&
+    feedback.recommendations.length === 0 &&
+    feedback.weaknesses.length > 0;
 
   return (
     <div className="card-tampil p-6 sm:p-8 space-y-6">
       <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 pb-4">
         <div>
           <span className="text-xs font-bold uppercase tracking-wider text-indigo-600">
-            Hasil Evaluasi Deterministik PRD v1.4
+            Hasil Evaluasi Communication Test
           </span>
           <h2 className="text-2xl font-bold text-slate-900 mt-1">
             Communication Index (CI)
@@ -54,7 +64,8 @@ export function AnalysisResultStep({
               Skor Akhir: {result.communicationIndex} / 100
             </h3>
             <p className="text-xs text-slate-300 mt-1">
-              Formula deterministik berbasis 5 bobot aspek PRD v1.4
+              Gabungan 5 aspek: kelancaran-jeda 30%, kebersihan ucapan 25%,
+              cakupan isi 20%, tempo 15%, struktur 10%
             </p>
           </div>
         </div>
@@ -117,7 +128,7 @@ export function AnalysisResultStep({
         <div className="flex items-center justify-between">
           <div className="flex items-center gap-2 font-bold text-sm text-purple-900">
             <Sparkles className="w-4 h-4 text-purple-600" />
-            <span>AI Coach Feedback (LLaMA 3.3 via Groq)</span>
+            <span>AI Coach Feedback</span>
           </div>
           {!showAiFeedback && (
             <span className="text-xs font-semibold text-purple-700">
@@ -129,50 +140,64 @@ export function AnalysisResultStep({
         {!showAiFeedback ? (
           <div className="flex items-center justify-between gap-4">
             <p className="text-xs text-slate-600 leading-relaxed">
-              Buka feedback mendalam berupa poin kekuatan ucapan, kelemahan
-              spesifik, serta rekomendasi latihan personal dari AI Coach.
+              Feedback untuk sesi ini sudah ditentukan saat analisis
+              diproses. Menampilkannya tidak memotong kuota lagi.
             </p>
             <button
               onClick={onOpenAiFeedback}
               className="px-5 py-2.5 rounded-xl bg-purple-600 hover:bg-purple-700 text-white font-bold text-xs shrink-0 transition shadow-sm"
             >
-              Tampilkan Feedback AI
+              Tampilkan Feedback
             </button>
+          </div>
+        ) : hanyaCatatanKuota ? (
+          <div className="space-y-1.5 pt-2">
+            {feedback?.weaknesses.map((catatan, i) => (
+              <p key={i} className="text-xs text-slate-700 leading-relaxed">
+                {catatan}
+              </p>
+            ))}
           </div>
         ) : (
           <div className="space-y-4 pt-2">
-            <div className="space-y-1.5">
-              <h5 className="text-xs font-bold text-emerald-800 uppercase tracking-wide">
-                ✓ Kekuatan Anda:
-              </h5>
-              <ul className="list-disc pl-5 text-xs text-slate-700 space-y-1">
-                {result.aiFeedback?.strengths.map((s, i) => (
-                  <li key={i}>{s}</li>
-                ))}
-              </ul>
-            </div>
+            {(feedback?.strengths.length ?? 0) > 0 && (
+              <div className="space-y-1.5">
+                <h5 className="text-xs font-bold text-emerald-800 uppercase tracking-wide">
+                  ✓ Kekuatan Anda:
+                </h5>
+                <ul className="list-disc pl-5 text-xs text-slate-700 space-y-1">
+                  {feedback?.strengths.map((s, i) => (
+                    <li key={i}>{s}</li>
+                  ))}
+                </ul>
+              </div>
+            )}
 
-            <div className="space-y-1.5">
-              <h5 className="text-xs font-bold text-amber-800 uppercase tracking-wide">
-                ⚠ Hal yang Perlu Diperbaiki:
-              </h5>
-              <ul className="list-disc pl-5 text-xs text-slate-700 space-y-1">
-                {result.aiFeedback?.weaknesses.map((w, i) => (
-                  <li key={i}>{w}</li>
-                ))}
-              </ul>
-            </div>
+            {(feedback?.weaknesses.length ?? 0) > 0 && (
+              <div className="space-y-1.5">
+                <h5 className="text-xs font-bold text-amber-800 uppercase tracking-wide">
+                  ⚠ Hal yang Perlu Diperbaiki:
+                </h5>
+                <ul className="list-disc pl-5 text-xs text-slate-700 space-y-1">
+                  {feedback?.weaknesses.map((w, i) => (
+                    <li key={i}>{w}</li>
+                  ))}
+                </ul>
+              </div>
+            )}
 
-            <div className="space-y-1.5">
-              <h5 className="text-xs font-bold text-indigo-800 uppercase tracking-wide">
-                🎯 Rekomendasi Latihan Selanjutnya:
-              </h5>
-              <ul className="list-disc pl-5 text-xs text-slate-700 space-y-1">
-                {result.aiFeedback?.recommendations.map((r, i) => (
-                  <li key={i}>{r}</li>
-                ))}
-              </ul>
-            </div>
+            {(feedback?.recommendations.length ?? 0) > 0 && (
+              <div className="space-y-1.5">
+                <h5 className="text-xs font-bold text-indigo-800 uppercase tracking-wide">
+                  🎯 Rekomendasi Latihan Selanjutnya:
+                </h5>
+                <ul className="list-disc pl-5 text-xs text-slate-700 space-y-1">
+                  {feedback?.recommendations.map((r, i) => (
+                    <li key={i}>{r}</li>
+                  ))}
+                </ul>
+              </div>
+            )}
           </div>
         )}
       </div>

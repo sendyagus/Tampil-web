@@ -1,11 +1,9 @@
 import type {
-  CalculatedResult,
   Lesson,
   PublicUser,
   Unit,
   UserProfileState,
 } from "@/types";
-import { INITIAL_LESSONS, INITIAL_UNITS } from "./mock-data";
 
 /**
  * Memformat durasi detik menjadi string MM:SS.
@@ -42,39 +40,6 @@ export function pickSupportedAudioMime(): string {
 }
 
 /**
- * Menghasilkan objek kalkulasi deterministik fallback saat server offline.
- */
-export function createDeterministicFallbackResult(): CalculatedResult {
-  return {
-    communicationIndex: 88.5,
-    kategori: "Sangat Baik",
-    metrics: {
-      wpm: 132,
-      jumlahKata: 48,
-      jumlahFiller: 1,
-      jumlahJedaPanjang: 1,
-      skorJeda: 85,
-      skorFiller: 90,
-      skorTempo: 95,
-      skorCakupan: 100,
-      skorStruktur: 85,
-    },
-    aiFeedback: {
-      strengths: [
-        "Tempo artikulasi ideal 132 WPM berada di zona kenyamanan audiens.",
-        "Semua poin penolakan asertif tersampaikan dengan sopan dan jelas.",
-      ],
-      weaknesses: [
-        "Perhatikan intonasi pada kalimat penutup agar terdengar semakin hangat.",
-      ],
-      recommendations: [
-        "Pertahankan konsistensi berbicara dengan variasi intonasi vokal.",
-      ],
-    },
-  };
-}
-
-/**
  * Mengonversi PublicUser dari API /api/student/data ke state profil UI.
  */
 export function mapStudentDataToUserProfile(
@@ -97,7 +62,7 @@ export function mapStudentDataToUserProfile(
   return {
     nama: publicUser.nama || fallback.nama,
     status: publicUser.statusPengguna || fallback.status,
-    goal: publicUser.tujuanUtama?.[0] || fallback.goal,
+    goals: (publicUser.tujuanUtama ?? fallback.goals).slice(0, 2),
     birthYear: publicUser.tahunLahir || fallback.birthYear,
     isAdult: publicUser.isAdult ?? fallback.isAdult,
     xp: publicUser.stats?.totalXp ?? fallback.xp,
@@ -120,13 +85,12 @@ export function mapStudentDataToUserProfile(
 }
 
 /**
- * Menyatukan deskripsi unit dari mock jika unit dari DB belum memiliki deskripsi.
+ * Menormalkan deskripsi unit dari API (kosong bila belum diisi admin).
  */
 export function normalizeUnitsWithDefaults(apiUnits: Unit[]): Unit[] {
-  const defaultById = new Map(INITIAL_UNITS.map((u) => [u.id, u]));
   return apiUnits.map((unit) => ({
     ...unit,
-    deskripsi: unit.deskripsi ?? defaultById.get(unit.id)?.deskripsi ?? "",
+    deskripsi: unit.deskripsi ?? "",
   }));
 }
 
@@ -134,22 +98,20 @@ export function normalizeUnitsWithDefaults(apiUnits: Unit[]): Unit[] {
  * Mengekstrak daftar Lesson dari relasi Unit API ke format tampilan Roadmap.
  */
 export function mapUnitsToLessons(apiUnits: Unit[]): Lesson[] {
-  const fallbackById = new Map(INITIAL_LESSONS.map((l) => [l.id, l]));
   const result: Lesson[] = [];
 
   for (const unit of apiUnits) {
     for (const lesson of unit.lessons ?? []) {
       const progress = lesson.userProgress?.[0];
       const articleMat = lesson.materials?.find((m) => m.tipe === "ARTIKEL");
-      const fallback = fallbackById.get(lesson.id);
 
       result.push({
         ...lesson,
-        completed: progress ? progress.status === "completed" : fallback?.completed ?? false,
-        videoWatched: progress?.videoWatched ?? fallback?.videoWatched ?? false,
-        articleRead: progress?.articleRead ?? fallback?.articleRead ?? false,
-        quizScore: progress?.scoreKuis ?? fallback?.quizScore ?? null,
-        artikel: articleMat?.isiArtikel ?? fallback?.artikel ?? "",
+        completed: progress?.status === "completed",
+        videoWatched: progress?.videoWatched ?? false,
+        articleRead: progress?.articleRead ?? false,
+        quizScore: progress?.scoreKuis ?? null,
+        artikel: articleMat?.isiArtikel ?? "",
       });
     }
   }

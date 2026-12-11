@@ -1,5 +1,12 @@
 import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
+import { getSessionUser } from "@/lib/auth";
+import { ambilAtauBuatKuotaHarian, periodeKuotaSekarang } from "@/lib/quota";
+import {
+  AiScoringUnavailableError,
+  nilaiIsiDenganAi,
+  type HasilPenilaianAi,
+} from "@/lib/ai-scoring";
 import type {
   AiFeedback,
   KeyPoint,
@@ -25,25 +32,50 @@ function isValidSessionType(value: unknown): value is SessionType {
   );
 }
 
-interface ComputedAnalysis {
-  durasiDetik: number;
-  communicationIndex: number;
-  kategori: string;
-  metrics: TestSubmitMetrics;
-  aiFeedback: AiFeedback;
+function responsGagal(
+  status: number,
+  message: string
+): NextResponse<TestSubmitApiResponse> {
+  return NextResponse.json(
+    { success: false, message, data: null },
+    { status }
+  );
 }
 
-function computeSpeechAnalysis(
+/** Dilempar di dalam transaksi bila kuota berubah oleh permintaan lain. */
+class KuotaBerubahError extends Error {
+  constructor() {
+    super("Kuota berubah oleh permintaan lain.");
+    this.name = "KuotaBerubahError";
+  }
+}
+
+interface MetrikLokal {
+  durasiDetik: number;
+  metrics: Omit<TestSubmitMetrics, "skorCakupan" | "skorStruktur">;
+  /** Skor cakupan kata kunci keyPoints; null bila studi kasus tidak punya poin kunci. */
+  skorCakupanKataKunci: number | null;
+  /** Skor struktur heuristik lokal (pembuka, penghubung, penutup). */
+  skorStrukturHeuristik: number;
+}
+
+/**
+ * Metrik yang dihitung lokal dari transkrip: tempo (WPM), filler,
+ * perkiraan jeda, cakupan kata kunci keyPoints, dan struktur heuristik.
+ * Skor cakupan/struktur akhir ditentukan di POST (LLM bila kuota feedback
+ * masih ada, heuristik lokal ini bila kuota feedback habis).
+ */
+function hitungMetrikLokal(
   transcript: string,
   duration: number,
   caseKeyPoints?: KeyPoint[]
-): ComputedAnalysis {
+): MetrikLokal {
   const durasiDetik = Math.max(20, Math.min(180, duration));
   const textLower = transcript.toLowerCase();
   const words = transcript.trim().split(/\s+/).filter(Boolean);
   const jumlahKata = words.length;
 
-  // 1. Hitung WPM (Tempo)
+  // 1. Tempo (WPM)
   const wpm = Math.round((jumlahKata / durasiDetik) * 60);
   let skorTempo = 100;
   if (wpm < 120) {
@@ -52,7 +84,7 @@ function computeSpeechAnalysis(
     skorTempo = Math.max(50, Math.round(100 - ((wpm - 160) / 40) * 40));
   }
 
-  // 2. Deteksi Filler Words Bahasa Indonesia
+  // 2. Filler words Bahasa Indonesia
   const fillerPatterns = [
     /\b(eee+|eee|eeh|eh+|ahh+|hmm+|anu|apa ya|apaan ya|gitu loh|kayak semacam)\b/gi,
   ];
@@ -67,30 +99,28 @@ function computeSpeechAnalysis(
     skorFiller = Math.max(35, Math.round(100 - (fillerPerMenit - 1) * 12));
   }
 
-  // 3. Estimasi Jeda Panjang (Simulasi berbasis tanda baca dan spasi)
+  // 3. Perkiraan jeda panjang dari tanda baca transkrip dan filler.
+  //    (Transkrip web tidak membawa timestamp kata, jadi ini perkiraan
+  //    lokal, bukan pengukuran jeda audio yang sebenarnya.)
   const ellipsesCount = (transcript.match(/\.\.\./g) || []).length;
   const jumlahJedaPanjang = Math.min(
     6,
-    Math.max(1, ellipsesCount + (jumlahFiller > 3 ? 2 : 1))
+    ellipsesCount + (jumlahFiller > 3 ? 2 : 0)
   );
   const totalDurasiJeda = Number((jumlahJedaPanjang * 1.8).toFixed(1));
   const rasioJeda = Number((totalDurasiJeda / durasiDetik).toFixed(3));
-  const skorJeda = Math.max(
-    45,
-    Math.round(100 - (jumlahJedaPanjang - 1) * 14)
+  const skorJeda = Math.min(
+    100,
+    Math.max(45, Math.round(100 - (jumlahJedaPanjang - 1) * 14))
   );
 
-  // 4. Deteksi Cakupan Key Points
-  let keyPointsDetail: KeyPoint[] = [
-    { label: "Poin Inti 1", captured: true },
-    { label: "Poin Inti 2", captured: true },
-    { label: "Poin Alternatif", captured: true },
-  ];
-  let skorCakupan = 85;
+  // 4. Cakupan key points studi kasus (pencocokan kata kunci)
+  let cakupanKeyPoints: KeyPoint[] = [];
+  let skorCakupanKataKunci: number | null = null;
 
   if (caseKeyPoints && caseKeyPoints.length > 0) {
     let matchedCount = 0;
-    keyPointsDetail = caseKeyPoints.map((kp) => {
+    cakupanKeyPoints = caseKeyPoints.map((kp) => {
       const triggers = kp.triggers ?? [];
       const isMatch = triggers.some((trigger) =>
         textLower.includes(trigger.toLowerCase())
@@ -101,10 +131,12 @@ function computeSpeechAnalysis(
         captured: isMatch,
       };
     });
-    skorCakupan = Math.round((matchedCount / caseKeyPoints.length) * 100);
+    skorCakupanKataKunci = Math.round(
+      (matchedCount / caseKeyPoints.length) * 100
+    );
   }
 
-  // 5. Skor Struktur (Pembuka, Alur, Penutup)
+  // 5. Struktur heuristik (pembuka, penghubung, penutup)
   const hasPembuka =
     /\b(halo|selamat|pagi|siang|sore|malam|terima kasih|menurut saya|jadi begini|perkenalkan)\b/i.test(
       transcript
@@ -118,53 +150,14 @@ function computeSpeechAnalysis(
       transcript
     );
 
-  let skorStruktur = 60;
-  if (hasPembuka) skorStruktur += 15;
-  if (hasPenghubung) skorStruktur += 10;
-  if (hasPenutup) skorStruktur += 15;
-  skorStruktur = Math.min(100, skorStruktur);
-
-  // 6. Communication Index (Deterministik Berbobot)
-  const communicationIndex = Number(
-    (
-      skorJeda * 0.2 +
-      skorFiller * 0.2 +
-      skorTempo * 0.2 +
-      skorCakupan * 0.25 +
-      skorStruktur * 0.15
-    ).toFixed(1)
-  );
-
-  let kategori = "Perlu Latihan";
-  if (communicationIndex >= 85) kategori = "Sangat Baik";
-  else if (communicationIndex >= 70) kategori = "Baik";
-  else if (communicationIndex >= 55) kategori = "Berkembang";
-
-  // AI Feedback recommendations
-  const aiFeedback: AiFeedback = {
-    strengths: [
-      `Artikulasi tersampaikan dengan ${jumlahKata} kata dalam ${durasiDetik} detik.`,
-      skorCakupan >= 75
-        ? "Cakupan poin penting tersampaikan dengan baik sesuai konteks situasi."
-        : "Struktur kalimat awal sudah cukup lugas.",
-    ],
-    weaknesses: [
-      wpm < 115
-        ? `Tempo bicara Anda (${wpm} WPM) masih di bawah standar ideal 120-160 WPM.`
-        : jumlahFiller > 3
-          ? `Terdeteksi ${jumlahFiller} filler words yang mengganggu kebersihan ucapan.`
-          : "Terdapat jeda hening yang dapat dirapikan dengan jeda napas diafragma.",
-    ],
-    recommendations: [
-      "Latih silent pause 0,5 detik saat merangkai kata berikutnya.",
-      "Gunakan variasi intonasi untuk menekankan kata kunci argumen Anda.",
-    ],
-  };
+  let skorStrukturHeuristik = 60;
+  if (hasPembuka) skorStrukturHeuristik += 15;
+  if (hasPenghubung) skorStrukturHeuristik += 10;
+  if (hasPenutup) skorStrukturHeuristik += 15;
+  skorStrukturHeuristik = Math.min(100, skorStrukturHeuristik);
 
   return {
     durasiDetik,
-    communicationIndex,
-    kategori,
     metrics: {
       wpm,
       durasiBicara: durasiDetik,
@@ -174,64 +167,95 @@ function computeSpeechAnalysis(
       jumlahJedaPanjang,
       totalDurasiJeda,
       rasioJeda,
-      cakupanKeyPoints: keyPointsDetail,
+      cakupanKeyPoints,
       skorJeda,
       skorFiller,
       skorTempo,
-      skorCakupan,
-      skorStruktur,
     },
-    aiFeedback,
+    skorCakupanKataKunci,
+    skorStrukturHeuristik,
   };
 }
 
-function buildTestSubmitData(
-  sessionId: string,
-  resultId: string,
-  analysis: ComputedAnalysis
-): TestSubmitData {
+/**
+ * Skor akhir berbobot sama seperti aplikasi Flutter:
+ * kelancaran-jeda 30%, kebersihan ucapan 25%, cakupan isi 20%,
+ * tempo 15%, struktur 10%.
+ */
+function hitungSkorAkhir(metrics: TestSubmitMetrics): {
+  communicationIndex: number;
+  kategori: string;
+} {
+  const communicationIndex = Number(
+    (
+      metrics.skorJeda * 0.3 +
+      metrics.skorFiller * 0.25 +
+      metrics.skorCakupan * 0.2 +
+      metrics.skorTempo * 0.15 +
+      metrics.skorStruktur * 0.1
+    ).toFixed(1)
+  );
+
+  let kategori = "Perlu Latihan";
+  if (communicationIndex >= 85) kategori = "Sangat Baik";
+  else if (communicationIndex >= 70) kategori = "Baik";
+  else if (communicationIndex >= 55) kategori = "Berkembang";
+
+  return { communicationIndex, kategori };
+}
+
+function feedbackDariAi(penilaian: HasilPenilaianAi): AiFeedback {
   return {
-    sessionId,
-    resultId,
-    communicationIndex: analysis.communicationIndex,
-    kategori: analysis.kategori,
-    metrics: analysis.metrics,
-    aiFeedback: analysis.aiFeedback,
+    strengths: [
+      ...penilaian.kekuatan,
+      ...penilaian.contohKutipan.map(
+        (kutipan) => `Contoh kutipan Anda: "${kutipan}"`
+      ),
+    ],
+    weaknesses: penilaian.areaPerbaikan,
+    recommendations: penilaian.saranKonkret,
   };
 }
 
 export async function POST(req: NextRequest) {
+  // Wajib masuk: pengguna diambil dari sesi, bukan akun demo tetap.
+  let user: Awaited<ReturnType<typeof getSessionUser>>;
+  try {
+    user = await getSessionUser();
+  } catch (error) {
+    console.error("Gagal memeriksa sesi pengguna:", error);
+    return responsGagal(
+      500,
+      "Gagal memeriksa sesi Anda. Hasil belum tersimpan; coba lagi nanti."
+    );
+  }
+  if (!user) {
+    return responsGagal(
+      401,
+      "Anda harus masuk terlebih dahulu untuk mengirim hasil tes."
+    );
+  }
+  const userId = user.id;
+
   let rawBody: unknown;
   try {
     rawBody = await req.json();
   } catch {
-    const invalidJsonResponse: TestSubmitApiResponse = {
-      success: false,
-      message: "Body request harus berupa JSON yang valid.",
-      data: null,
-    };
-    return NextResponse.json(invalidJsonResponse, { status: 400 });
+    return responsGagal(400, "Body request harus berupa JSON yang valid.");
   }
 
   if (!isRecord(rawBody)) {
-    const invalidShapeResponse: TestSubmitApiResponse = {
-      success: false,
-      message: "Payload request harus berupa objek JSON.",
-      data: null,
-    };
-    return NextResponse.json(invalidShapeResponse, { status: 400 });
+    return responsGagal(400, "Payload request harus berupa objek JSON.");
   }
 
   if (
     typeof rawBody.transcript !== "string" ||
     rawBody.transcript.trim().length === 0
   ) {
-    const invalidTranscriptResponse: TestSubmitApiResponse = {
-      success: false,
-      message: "Transkripsi wajib berupa string yang tidak kosong.",
-      data: null,
-    };
-    return NextResponse.json(invalidTranscriptResponse, { status: 400 });
+    return responsGagal(
+      400,
+      "Transkripsi wajib berupa string yang tidak kosong."
+    );
   }
 
   if (
@@ -240,12 +264,7 @@ export async function POST(req: NextRequest) {
       !Number.isFinite(rawBody.duration) ||
       rawBody.duration < 0)
   ) {
-    const invalidDurationResponse: TestSubmitApiResponse = {
-      success: false,
-      message: "Durasi harus berupa angka valid >= 0.",
-      data: null,
-    };
-    return NextResponse.json(invalidDurationResponse, { status: 400 });
+    return responsGagal(400, "Durasi harus berupa angka valid >= 0.");
   }
 
   if (
@@ -253,12 +272,7 @@ export async function POST(req: NextRequest) {
     rawBody.caseId !== null &&
     typeof rawBody.caseId !== "string"
   ) {
-    const invalidCaseResponse: TestSubmitApiResponse = {
-      success: false,
-      message: "caseId harus berupa string yang valid.",
-      data: null,
-    };
-    return NextResponse.json(invalidCaseResponse, { status: 400 });
+    return responsGagal(400, "caseId harus berupa string yang valid.");
   }
 
   if (
@@ -266,25 +280,20 @@ export async function POST(req: NextRequest) {
     rawBody.parentSessionId !== null &&
     typeof rawBody.parentSessionId !== "string"
   ) {
-    const invalidParentResponse: TestSubmitApiResponse = {
-      success: false,
-      message: "parentSessionId harus berupa string yang valid.",
-      data: null,
-    };
-    return NextResponse.json(invalidParentResponse, { status: 400 });
+    return responsGagal(
+      400,
+      "parentSessionId harus berupa string yang valid."
+    );
   }
 
   if (
     rawBody.sessionType !== undefined &&
     !isValidSessionType(rawBody.sessionType)
   ) {
-    const invalidTypeResponse: TestSubmitApiResponse = {
-      success: false,
-      message:
-        "sessionType harus berupa salah satu dari: ASSESSMENT, TEST, RETEST, DAILY.",
-      data: null,
-    };
-    return NextResponse.json(invalidTypeResponse, { status: 400 });
+    return responsGagal(
+      400,
+      "sessionType harus berupa salah satu dari: ASSESSMENT, TEST, RETEST, DAILY."
+    );
   }
 
   const payload: TestSubmitRequest = {
@@ -303,74 +312,188 @@ export async function POST(req: NextRequest) {
   };
 
   try {
-    let caseKeyPoints: KeyPoint[] | undefined;
+    // Studi kasus (bila dipilih) harus benar-benar ada.
+    let caseStudy: {
+      judul: string;
+      promptBrief: string;
+      keyPoints: KeyPoint[];
+    } | null = null;
     if (payload.caseId) {
-      const caseStudy = await prisma.caseStudy.findUnique({
+      const ditemukan = await prisma.caseStudy.findUnique({
         where: { id: payload.caseId },
+        select: { judul: true, promptBrief: true, keyPoints: true },
       });
-      if (caseStudy) {
-        caseKeyPoints = normalizeKeyPoints(caseStudy.keyPoints);
+      if (!ditemukan) {
+        return responsGagal(
+          404,
+          "Studi kasus yang dipilih tidak ditemukan. Hasil belum tersimpan dan kuota belum terpotong."
+        );
+      }
+      caseStudy = {
+        judul: ditemukan.judul,
+        promptBrief: ditemukan.promptBrief,
+        keyPoints: normalizeKeyPoints(ditemukan.keyPoints),
+      };
+    }
+
+    if (payload.parentSessionId) {
+      const sesiInduk = await prisma.testSession.findFirst({
+        where: { id: payload.parentSessionId, userId },
+        select: { id: true },
+      });
+      if (!sesiInduk) {
+        return responsGagal(
+          400,
+          "Sesi asal untuk retest tidak ditemukan. Hasil belum tersimpan dan kuota belum terpotong."
+        );
       }
     }
 
-    const analysis = computeSpeechAnalysis(
+    // Kuota sesi harian: habis berarti ditolak, tidak disimpan.
+    const periode = periodeKuotaSekarang();
+    const kuota = await ambilAtauBuatKuotaHarian(userId, periode);
+    if (kuota.sesiHarianPakai >= kuota.sesiHarianMaks) {
+      return responsGagal(
+        429,
+        `Kuota sesi latihan hari ini sudah habis (maks ${kuota.sesiHarianMaks} sesi per hari, reset pukul 01.00 WIB). Hasil belum tersimpan.`
+      );
+    }
+
+    const lokal = hitungMetrikLokal(
       payload.transcript,
       payload.duration ?? 45,
-      caseKeyPoints
+      caseStudy?.keyPoints
     );
 
-    const student = await prisma.user.findFirst({
-      where: { email: "putri@mahasiswa.ac.id" },
-      select: { id: true },
-    });
+    // Penilaian AI hanya bila kuota feedback masih ada.
+    const feedbackAiDiberikan =
+      kuota.kuotaFeedbackPakai < kuota.kuotaFeedbackDasar;
 
-    let savedSession = null;
-    if (student) {
-      const cakupanPayload = analysis.metrics.cakupanKeyPoints.map((kp) => ({
-        label: kp.label,
-        captured: Boolean(kp.captured),
-      }));
+    let skorCakupan: number;
+    let skorStruktur: number;
+    let aiFeedback: AiFeedback;
+    let aiModelName: string | null = null;
 
-      const aiFeedbackPayload = {
-        strengths: analysis.aiFeedback.strengths,
-        weaknesses: analysis.aiFeedback.weaknesses,
-        recommendations: analysis.aiFeedback.recommendations,
+    if (feedbackAiDiberikan) {
+      let penilaian: HasilPenilaianAi;
+      try {
+        penilaian = await nilaiIsiDenganAi({
+          transcript: payload.transcript,
+          judulKasus: caseStudy?.judul,
+          promptBrief: caseStudy?.promptBrief,
+          keyPoints: lokal.metrics.cakupanKeyPoints,
+        });
+      } catch (error) {
+        if (error instanceof AiScoringUnavailableError) {
+          // Jujur: tanpa penilaian AI tidak ada skor karangan, sesi tidak
+          // disimpan, dan kuota tidak dipotong. Pengguna dapat mencoba lagi.
+          return responsGagal(
+            503,
+            `${error.message} Hasil belum tersimpan dan kuota belum terpotong; silakan coba lagi.`
+          );
+        }
+        throw error;
+      }
+
+      // Cakupan isi: gabungan pencocokan kata kunci lokal dan skor isi LLM
+      // (seperti aplikasi Flutter). Bila studi kasus tidak punya poin kunci,
+      // skor isi LLM dipakai apa adanya.
+      skorCakupan =
+        lokal.skorCakupanKataKunci === null
+          ? penilaian.skorIsi
+          : Math.round(
+              lokal.skorCakupanKataKunci * 0.5 + penilaian.skorIsi * 0.5
+            );
+      skorStruktur = penilaian.skorStruktur;
+      aiFeedback = feedbackDariAi(penilaian);
+      aiModelName = penilaian.model;
+    } else {
+      // Kuota feedback habis: skor murni metrik lokal + heuristik, dan
+      // aiFeedback hanya berisi catatan jujur (bukan feedback karangan).
+      skorCakupan = lokal.skorCakupanKataKunci ?? 0;
+      skorStruktur = lokal.skorStrukturHeuristik;
+      aiFeedback = {
+        strengths: [],
+        weaknesses: [
+          `Kuota feedback AI hari ini sudah habis (maks ${kuota.kuotaFeedbackDasar} per hari, reset pukul 01.00 WIB). Skor ini dihitung dari metrik lokal dan pencocokan kata kunci studi kasus, tanpa penilaian AI. Feedback AI tersedia lagi setelah pukul 01.00 WIB.`,
+        ],
+        recommendations: [],
       };
+    }
 
-      savedSession = await prisma.testSession.create({
+    const metrics: TestSubmitMetrics = {
+      ...lokal.metrics,
+      skorCakupan,
+      skorStruktur,
+    };
+    const { communicationIndex, kategori } = hitungSkorAkhir(metrics);
+
+    // Simpan sesi + metrik + hasil, potong kuota, dan catat akses feedback
+    // dalam satu transaksi. Pemotongan kuota memakai update bersyarat agar
+    // permintaan bersamaan tidak bisa melewati batas harian.
+    const savedSession = await prisma.$transaction(async (tx) => {
+      const potongKuota = await tx.userQuota.updateMany({
+        where: {
+          id: kuota.id,
+          sesiHarianPakai: { lt: kuota.sesiHarianMaks },
+          ...(feedbackAiDiberikan
+            ? { kuotaFeedbackPakai: { lt: kuota.kuotaFeedbackDasar } }
+            : {}),
+        },
         data: {
-          userId: student.id,
+          sesiHarianPakai: { increment: 1 },
+          ...(feedbackAiDiberikan
+            ? { kuotaFeedbackPakai: { increment: 1 } }
+            : {}),
+        },
+      });
+      if (potongKuota.count !== 1) {
+        throw new KuotaBerubahError();
+      }
+
+      const sesi = await tx.testSession.create({
+        data: {
+          userId,
           caseId: payload.caseId ?? null,
           tipe: payload.sessionType ?? "TEST",
           parentSessionId: payload.parentSessionId ?? null,
-          audioDuration: analysis.durasiDetik,
+          audioDuration: lokal.durasiDetik,
           audioExpiresAt: new Date(Date.now() + 30 * 24 * 60 * 60 * 1000),
           transcript: payload.transcript,
           status: "COMPLETED",
           metrics: {
             create: {
-              durasiBicara: analysis.metrics.durasiBicara,
-              jumlahKata: analysis.metrics.jumlahKata,
-              wpm: analysis.metrics.wpm,
-              jumlahFiller: analysis.metrics.jumlahFiller,
-              fillerPerMenit: analysis.metrics.fillerPerMenit,
-              jumlahJedaPanjang: analysis.metrics.jumlahJedaPanjang,
-              totalDurasiJeda: analysis.metrics.totalDurasiJeda,
-              rasioJeda: analysis.metrics.rasioJeda,
-              cakupanKeyPoints: cakupanPayload,
-              skorStruktur: analysis.metrics.skorStruktur,
+              durasiBicara: metrics.durasiBicara,
+              jumlahKata: metrics.jumlahKata,
+              wpm: metrics.wpm,
+              jumlahFiller: metrics.jumlahFiller,
+              fillerPerMenit: metrics.fillerPerMenit,
+              jumlahJedaPanjang: metrics.jumlahJedaPanjang,
+              totalDurasiJeda: metrics.totalDurasiJeda,
+              rasioJeda: metrics.rasioJeda,
+              cakupanKeyPoints: metrics.cakupanKeyPoints.map((kp) => ({
+                label: kp.label,
+                captured: Boolean(kp.captured),
+              })),
+              skorStruktur: metrics.skorStruktur,
             },
           },
           result: {
             create: {
-              skorJeda: analysis.metrics.skorJeda,
-              skorFiller: analysis.metrics.skorFiller,
-              skorTempo: analysis.metrics.skorTempo,
-              skorCakupan: analysis.metrics.skorCakupan,
-              skorStruktur: analysis.metrics.skorStruktur,
-              communicationIndex: analysis.communicationIndex,
-              kategori: analysis.kategori,
-              aiFeedback: aiFeedbackPayload,
+              skorJeda: metrics.skorJeda,
+              skorFiller: metrics.skorFiller,
+              skorTempo: metrics.skorTempo,
+              skorCakupan: metrics.skorCakupan,
+              skorStruktur: metrics.skorStruktur,
+              communicationIndex,
+              kategori,
+              aiFeedback: {
+                strengths: aiFeedback.strengths,
+                weaknesses: aiFeedback.weaknesses,
+                recommendations: aiFeedback.recommendations,
+              },
+              aiModelName,
+              aiPromptVersion: feedbackAiDiberikan ? "v1" : null,
             },
           },
         },
@@ -380,71 +503,70 @@ export async function POST(req: NextRequest) {
         },
       });
 
-      await prisma.userQuota.updateMany({
-        where: { userId: student.id },
-        data: { sesiHarianPakai: { increment: 1 } },
+      if (feedbackAiDiberikan && sesi.result) {
+        await tx.feedbackAccess.create({
+          data: {
+            userId,
+            resultId: sesi.result.id,
+            status: "success",
+            quotaCharged: true,
+          },
+        });
+      }
+
+      await tx.userStats.upsert({
+        where: { userId },
+        update: { totalXp: { increment: 25 } },
+        create: { userId, totalXp: 25 },
       });
 
-      await prisma.userStats.upsert({
-        where: { userId: student.id },
-        update: { totalXp: { increment: 25 } },
-        create: { userId: student.id, totalXp: 25 },
-      });
-    }
+      return sesi;
+    });
+
+    const data: TestSubmitData = {
+      sessionId: savedSession.id,
+      resultId: savedSession.result ? savedSession.result.id : "",
+      communicationIndex,
+      kategori,
+      metrics,
+      aiFeedback,
+    };
 
     const response: TestSubmitApiResponse = {
       success: true,
-      message: "Analisis tes komunikasi berhasil diproses.",
-      data: buildTestSubmitData(
-        savedSession ? savedSession.id : `ses_${Date.now()}`,
-        savedSession?.result ? savedSession.result.id : `res_${Date.now()}`,
-        analysis
-      ),
+      message: feedbackAiDiberikan
+        ? "Analisis tes komunikasi berhasil diproses."
+        : "Analisis tes komunikasi berhasil diproses dengan metrik lokal (kuota feedback AI hari ini sudah habis).",
+      data,
       meta: {
-        isFallback: false,
-        persisted: Boolean(savedSession),
+        persisted: true,
+        feedbackAiDiberikan,
+        periodeKuota: periode,
+        sisaSesiHarian: Math.max(
+          0,
+          kuota.sesiHarianMaks - (kuota.sesiHarianPakai + 1)
+        ),
+        sisaKuotaFeedback: Math.max(
+          0,
+          kuota.kuotaFeedbackDasar -
+            (kuota.kuotaFeedbackPakai + (feedbackAiDiberikan ? 1 : 0))
+        ),
         path: req.nextUrl.pathname,
       },
     };
 
     return NextResponse.json(response, { status: 200 });
   } catch (error: unknown) {
-    if (process.env.ENABLE_MOCK_FALLBACK === "true") {
-      console.warn(
-        "DB operation failed, returning fallback calculated session:",
-        error
+    if (error instanceof KuotaBerubahError) {
+      return responsGagal(
+        429,
+        "Kuota harian Anda baru saja berubah oleh permintaan lain. Hasil belum tersimpan; periksa sisa kuota lalu coba lagi."
       );
-      const fallbackAnalysis = computeSpeechAnalysis(
-        payload.transcript,
-        payload.duration ?? 45
-      );
-      const fallbackResponse: TestSubmitApiResponse = {
-        success: true,
-        message: "Analisis tes komunikasi selesai menggunakan mode fallback.",
-        data: buildTestSubmitData(
-          `ses_${Date.now()}`,
-          `res_${Date.now()}`,
-          fallbackAnalysis
-        ),
-        meta: {
-          isFallback: true,
-          persisted: false,
-          path: req.nextUrl.pathname,
-        },
-      };
-      return NextResponse.json(fallbackResponse, { status: 200 });
     }
-
     console.error("Test submit failed:", error);
-    const errMessage =
-      error instanceof Error
-        ? error.message
-        : "Gagal memproses atau menyimpan hasil tes komunikasi.";
-    const errorResponse: TestSubmitApiResponse = {
-      success: false,
-      message: errMessage,
-      data: null,
-    };
-    return NextResponse.json(errorResponse, { status: 500 });
+    return responsGagal(
+      500,
+      "Gagal memproses atau menyimpan hasil tes komunikasi. Hasil belum tersimpan dan kuota belum terpotong; coba lagi nanti."
+    );
   }
 }

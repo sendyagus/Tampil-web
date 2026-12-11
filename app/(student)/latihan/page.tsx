@@ -34,6 +34,7 @@ export default function LatihanPage() {
       onStopRecording={testFlow.stopRecording}
       onRetake={testFlow.handleRetake}
       onSubmitAnalysis={testFlow.submitTestForAnalysis}
+      onRetryTranscribe={testFlow.retryTranscribe}
       onOpenAiFeedback={testFlow.handleOpenAiFeedback}
       onFinishAndReset={testFlow.handleFinishAndReset}
     />

@@ -1,4 +1,5 @@
 import { PrismaClient, AspectCI, ContentStatus, MaterialType, SessionType, SessionStatus } from "@prisma/client";
+import { hashPassword } from "../lib/password";
 
 const prisma = new PrismaClient();
 
@@ -33,7 +34,7 @@ async function main() {
     data: {
       nama: "Administrator TAMPIL",
       email: "admin@tampil.id",
-      passwordHash: "$2b$10$demoHashedPasswordAdminTampil2026",
+      passwordHash: await hashPassword("admin12345"),
       role: "admin",
       status: "active",
     },
@@ -45,6 +46,7 @@ async function main() {
     data: {
       nama: "Putri Rahmawati",
       email: "putri@mahasiswa.ac.id",
+      passwordHash: await hashPassword("tampil12345"),
       tahunLahir: 2006,
       isAdult: true,
       statusPengguna: "Mahasiswa",

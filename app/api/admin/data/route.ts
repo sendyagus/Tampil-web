@@ -1,29 +1,67 @@
 import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
-import type { AdminApiResponse, CaseStudy, RecentSessionItem } from "@/types";
+import { getSessionAdmin } from "@/lib/auth";
+import type { CaseStudy, RecentSessionItem } from "@/types";
 import { normalizeAiFeedback, normalizeKeyPoints } from "@/lib/api-normalizers";
 
+// GET /api/admin/data
+// Wajib sesi admin aktif. Tidak ada jalur mock/fallback:
+// bila database gagal, responsnya 500 yang jujur.
 export async function GET(req: NextRequest) {
   const requestPath = req.nextUrl.pathname;
   const requestId = req.headers.get("x-request-id") ?? undefined;
 
-  try {
-    const [totalUsers, totalSessions, totalUnits, totalLessons, totalCases] =
-      await Promise.all([
-        prisma.user.count(),
-        prisma.testSession.count(),
-        prisma.unit.count(),
-        prisma.lesson.count(),
-        prisma.caseStudy.count(),
-      ]);
+  const admin = await getSessionAdmin();
+  if (!admin) {
+    return NextResponse.json(
+      {
+        success: false,
+        message:
+          "Sesi admin tidak ditemukan atau sudah berakhir. Silakan masuk kembali.",
+        data: null,
+      },
+      { status: 401 }
+    );
+  }
 
+  try {
+    const [
+      totalUsers,
+      totalSessions,
+      totalUnits,
+      totalLessons,
+      totalMaterials,
+      totalCases,
+    ] = await Promise.all([
+      prisma.user.count(),
+      prisma.testSession.count(),
+      prisma.unit.count(),
+      prisma.lesson.count(),
+      prisma.learningMaterial.count(),
+      prisma.caseStudy.count(),
+    ]);
+
+    // Unit beserta lesson & materinya (struktur bertingkat untuk overview).
     const units = await prisma.unit.findMany({
       orderBy: { urutan: "asc" },
       include: {
         lessons: {
           orderBy: { urutan: "asc" },
+          include: {
+            materials: { orderBy: { createdAt: "asc" } },
+          },
         },
       },
+    });
+
+    // Daftar datar lesson & materi lengkap dengan id + field yang bisa diedit,
+    // agar dashboard bisa melakukan CRUD tanpa menggali struktur bertingkat.
+    const lessons = await prisma.lesson.findMany({
+      orderBy: [{ unitId: "asc" }, { urutan: "asc" }],
+    });
+
+    const materials = await prisma.learningMaterial.findMany({
+      orderBy: [{ lessonId: "asc" }, { createdAt: "asc" }],
     });
 
     const rawCaseStudies = await prisma.caseStudy.findMany({
@@ -45,79 +83,64 @@ export async function GET(req: NextRequest) {
       },
     });
 
-    const recentSessions: RecentSessionItem[] = rawRecentSessions.map((session) => ({
-      id: session.id,
-      createdAt: session.createdAt,
-      user: session.user,
-      caseStudy: session.caseStudy,
-      result: session.result
-        ? {
-            ...session.result,
-            aiFeedback: normalizeAiFeedback(session.result.aiFeedback),
-          }
-        : null,
-    }));
+    const recentSessions: RecentSessionItem[] = rawRecentSessions.map(
+      (session) => ({
+        id: session.id,
+        createdAt: session.createdAt,
+        user: session.user,
+        caseStudy: session.caseStudy,
+        result: session.result
+          ? {
+              ...session.result,
+              aiFeedback: normalizeAiFeedback(session.result.aiFeedback),
+            }
+          : null,
+      })
+    );
 
-    const response: AdminApiResponse = {
-      success: true,
-      message: "Data admin berhasil dimuat.",
-      data: {
-        stats: {
-          totalUsers,
-          totalSessions,
-          totalUnits,
-          totalLessons,
-          totalCases,
-        },
-        units,
-        caseStudies,
-        recentSessions,
-      },
-      meta: {
-        isFallback: false,
-        path: requestPath,
-        ...(requestId ? { requestId } : {}),
-      },
-    };
-
-    return NextResponse.json(response, { status: 200 });
-  } catch (error: unknown) {
-    if (process.env.ENABLE_MOCK_FALLBACK === "true") {
-      console.warn("Admin DB query fallback:", error);
-      const fallbackResponse: AdminApiResponse = {
+    return NextResponse.json(
+      {
         success: true,
-        message: "Data admin dimuat menggunakan mode fallback.",
+        message: "Data admin berhasil dimuat.",
         data: {
-          stats: {
-            totalUsers: 148,
-            totalSessions: 512,
-            totalUnits: 3,
-            totalLessons: 15,
-            totalCases: 4,
+          admin: {
+            id: admin.id,
+            nama: admin.nama,
+            email: admin.email,
+            role: admin.role,
           },
-          units: [],
-          caseStudies: [],
-          recentSessions: [],
+          stats: {
+            totalUsers,
+            totalSessions,
+            totalUnits,
+            totalLessons,
+            totalMaterials,
+            totalCases,
+          },
+          units,
+          lessons,
+          materials,
+          caseStudies,
+          recentSessions,
         },
         meta: {
-          isFallback: true,
+          isFallback: false,
           path: requestPath,
           ...(requestId ? { requestId } : {}),
         },
-      };
-      return NextResponse.json(fallbackResponse, { status: 200 });
-    }
-
+      },
+      { status: 200 }
+    );
+  } catch (error: unknown) {
     console.error("Admin DB query failed:", error);
-    const errMessage =
-      error instanceof Error
-        ? error.message
-        : "Gagal mengambil data admin dari database.";
-    const errorResponse: AdminApiResponse = {
-      success: false,
-      message: errMessage,
-      data: null,
-    };
-    return NextResponse.json(errorResponse, { status: 500 });
+    return NextResponse.json(
+      {
+        success: false,
+        message:
+          "Gagal memuat data admin dari database. Periksa koneksi database lalu coba lagi.",
+        data: null,
+      },
+      { status: 500 }
+    );
   }
 }

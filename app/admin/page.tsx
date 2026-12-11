@@ -1,10 +1,13 @@
-"use client";
-
-import { useTampilApp } from "@/components/providers/TampilProvider";
+import { redirect } from "next/navigation";
+import { getSessionAdmin } from "@/lib/auth";
 import { AdminDashboard } from "@/components/admin/AdminDashboard";
 
-export default function AdminPage() {
-  const { caseStudies, showToast } = useTampilApp();
+// Server component: hanya admin dengan sesi aktif yang boleh membuka panel.
+export default async function AdminPage() {
+  const admin = await getSessionAdmin();
+  if (!admin) {
+    redirect("/admin/login");
+  }
 
-  return <AdminDashboard caseStudies={caseStudies} onShowToast={showToast} />;
+  return <AdminDashboard adminName={admin.nama} adminEmail={admin.email} />;
 }

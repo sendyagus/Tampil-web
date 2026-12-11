@@ -13,15 +13,38 @@ import {
   normalizeKeyPoints,
   normalizeStringArray,
 } from "@/lib/api-normalizers";
+import { getSessionUser } from "@/lib/auth";
 
 export async function GET(req: NextRequest) {
   const requestPath = req.nextUrl.pathname;
   const requestId = req.headers.get("x-request-id") ?? undefined;
 
+  let sessionUser: Awaited<ReturnType<typeof getSessionUser>>;
   try {
-    // Cari user demo tanpa mengekspos passwordHash
-    const user: PublicUser | null = await prisma.user.findFirst({
-      where: { email: "putri@mahasiswa.ac.id" },
+    sessionUser = await getSessionUser();
+  } catch (error: unknown) {
+    console.error("Student session lookup failed:", error);
+    const errorResponse: StudentApiResponse = {
+      success: false,
+      message: "Gagal mengambil data mahasiswa dari database.",
+      data: null,
+    };
+    return NextResponse.json(errorResponse, { status: 500 });
+  }
+
+  if (!sessionUser) {
+    const unauthorizedResponse: StudentApiResponse = {
+      success: false,
+      message: "Kamu belum masuk. Silakan masuk terlebih dahulu.",
+      data: null,
+    };
+    return NextResponse.json(unauthorizedResponse, { status: 401 });
+  }
+
+  try {
+    // Pengguna dari sesi login, tanpa mengekspos passwordHash
+    const user: PublicUser | null = await prisma.user.findUnique({
+      where: { id: sessionUser.id },
       select: {
         id: true,
         nama: true,
@@ -45,6 +68,15 @@ export async function GET(req: NextRequest) {
       },
     });
 
+    if (!user) {
+      const unauthorizedResponse: StudentApiResponse = {
+        success: false,
+        message: "Kamu belum masuk. Silakan masuk terlebih dahulu.",
+        data: null,
+      };
+      return NextResponse.json(unauthorizedResponse, { status: 401 });
+    }
+
     const rawUnits = await prisma.unit.findMany({
       orderBy: { urutan: "asc" },
       include: {
@@ -57,7 +89,7 @@ export async function GET(req: NextRequest) {
               },
             },
             userProgress: {
-              where: { userId: user?.id ?? "" },
+              where: { userId: user.id },
             },
           },
         },
@@ -88,17 +120,15 @@ export async function GET(req: NextRequest) {
       keyPoints: normalizeKeyPoints(cs.keyPoints),
     }));
 
-    const rawTestSessions = user
-      ? await prisma.testSession.findMany({
-          where: { userId: user.id },
-          orderBy: { createdAt: "desc" },
-          include: {
-            metrics: true,
-            result: true,
-            caseStudy: true,
-          },
-        })
-      : [];
+    const rawTestSessions = await prisma.testSession.findMany({
+      where: { userId: user.id },
+      orderBy: { createdAt: "desc" },
+      include: {
+        metrics: true,
+        result: true,
+        caseStudy: true,
+      },
+    });
 
     const testSessions: TestSession[] = rawTestSessions.map((session) => ({
       ...session,
@@ -142,95 +172,10 @@ export async function GET(req: NextRequest) {
 
     return NextResponse.json(response, { status: 200 });
   } catch (error: unknown) {
-    if (process.env.ENABLE_MOCK_FALLBACK === "true") {
-      console.warn(
-        "Database query failed or not migrated yet. Returning fallback seed data:",
-        error
-      );
-      const fallbackUser: PublicUser = {
-        id: "usr_demo",
-        nama: "Putri Rahmawati",
-        email: "putri@mahasiswa.ac.id",
-        authProvider: "CREDENTIALS",
-        tahunLahir: 2006,
-        isAdult: true,
-        statusPengguna: "Mahasiswa",
-        tujuanUtama: ["Presentasi di Kelas & Diskusi"],
-        createdAt: new Date().toISOString(),
-        stats: {
-          userId: "usr_demo",
-          totalXp: 245,
-          level: "Menengah",
-          currentStreak: 5,
-          longestStreak: 7,
-          fokusAspek: "CAKUPAN_ISI",
-        },
-        quotas: [
-          {
-            id: "quota_demo",
-            userId: "usr_demo",
-            periode: new Date().toISOString().slice(0, 10),
-            sesiHarianMaks: 5,
-            sesiHarianPakai: 2,
-            kuotaFeedbackDasar: 3,
-            kuotaFeedbackPakai: 1,
-          },
-        ],
-        consents: [
-          {
-            id: "consent_terms_demo",
-            userId: "usr_demo",
-            consentType: "TERMS_PRIVACY",
-            docVersion: "v1.4",
-            status: "GRANTED",
-            grantedAt: new Date().toISOString(),
-          },
-          {
-            id: "consent_voice_demo",
-            userId: "usr_demo",
-            consentType: "VOICE_RECORDING",
-            docVersion: "v1.4",
-            status: "GRANTED",
-            grantedAt: new Date().toISOString(),
-          },
-          {
-            id: "consent_ai_demo",
-            userId: "usr_demo",
-            consentType: "THIRD_PARTY_AI",
-            docVersion: "v1.4",
-            status: "GRANTED",
-            grantedAt: new Date().toISOString(),
-          },
-        ],
-      };
-
-      const fallbackResponse: StudentApiResponse = {
-        success: true,
-        message: "Data mahasiswa dimuat menggunakan mode fallback.",
-        data: {
-          user: fallbackUser,
-          units: [],
-          caseStudies: [],
-          testSessions: [],
-        },
-        meta: {
-          isFallback: true,
-          path: requestPath,
-          ...(requestId ? { requestId } : {}),
-        },
-      };
-
-      return NextResponse.json(fallbackResponse, { status: 200 });
-    }
-
     console.error("Student DB query failed:", error);
-    const errMessage =
-      error instanceof Error
-        ? error.message
-        : "Gagal mengambil data mahasiswa dari database.";
     const errorResponse: StudentApiResponse = {
       success: false,
-      message: errMessage,
+      message: "Gagal mengambil data mahasiswa dari database.",
       data: null,
     };
     return NextResponse.json(errorResponse, { status: 500 });

@@ -1,8 +1,9 @@
 "use client";
 
+import { useState } from "react";
 import Link from "next/link";
-import { usePathname } from "next/navigation";
-import { Clock, Home, Map, Mic, TrendingUp, UserCog } from "lucide-react";
+import { usePathname, useRouter } from "next/navigation";
+import { Clock, Home, LogOut, Map, Mic, TrendingUp, UserCog } from "lucide-react";
 import type { UserProfileState } from "@/types";
 
 interface StudentSidebarProps {
@@ -17,7 +18,21 @@ export function StudentSidebar({
   totalLessonsCount,
 }: StudentSidebarProps) {
   const pathname = usePathname();
+  const router = useRouter();
+  const [loggingOut, setLoggingOut] = useState(false);
   const initial = user.nama.trim().charAt(0).toUpperCase() || "P";
+
+  async function handleLogout() {
+    setLoggingOut(true);
+    try {
+      await fetch("/api/auth/logout", { method: "POST" });
+    } catch {
+      // Tetap arahkan ke halaman masuk; cookie sesi akan kedaluwarsa sendiri.
+    } finally {
+      router.push("/login");
+      router.refresh();
+    }
+  }
 
   const isHomeActive = pathname === "/" || pathname.startsWith("/dashboard");
   const isMateriActive = pathname.startsWith("/materi");
@@ -112,6 +127,16 @@ export function StudentSidebar({
             <span>Profil &amp; Privasi</span>
           </Link>
         </nav>
+
+        <button
+          type="button"
+          onClick={handleLogout}
+          disabled={loggingOut}
+          className="flex w-full items-center gap-3 rounded-2xl border-t border-slate-200 px-4 py-3 pt-4 text-sm font-semibold text-rose-600 transition hover:bg-rose-50 disabled:cursor-not-allowed disabled:opacity-60"
+        >
+          <LogOut className="w-5 h-5" />
+          <span>{loggingOut ? "Keluar…" : "Keluar"}</span>
+        </button>
       </div>
 
       {/* Daily Quota Card */}

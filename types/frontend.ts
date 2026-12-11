@@ -31,7 +31,7 @@ export type LessonSubTab = "video" | "article" | "quiz";
 export interface UserProfileState {
   nama: string;
   status: string;
-  goal: string;
+  goals: string[];
   birthYear: number;
   isAdult: boolean;
   xp: number;

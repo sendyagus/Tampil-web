@@ -1,7 +1,9 @@
 "use client";
 
-import { ArrowRight, Play, Volume2, X } from "lucide-react";
+import { useEffect, useState } from "react";
+import { ArrowRight, CheckCircle2, Play, Volume2, X } from "lucide-react";
 import type { Lesson, LessonSubTab } from "@/types";
+import { useTampilApp } from "@/components/providers/TampilProvider";
 
 interface LessonModalProps {
   lesson: Lesson | null;
@@ -31,7 +33,79 @@ export function LessonModal({
   onSelectQuizOption,
   onSubmitQuiz,
 }: LessonModalProps) {
+  const { refreshStudentData, showToast } = useTampilApp();
+  const [menyelesaikan, setMenyelesaikan] = useState(false);
+  const [sudahSelesai, setSudahSelesai] = useState(false);
+  const [pesanSelesai, setPesanSelesai] = useState<string | null>(null);
+  const [pesanError, setPesanError] = useState<string | null>(null);
+
+  const lessonId = lesson?.id;
+  const lessonCompleted = lesson?.completed ?? false;
+
+  useEffect(() => {
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- sinkronisasi/fetch awal yang disengaja
+    setMenyelesaikan(false);
+    setSudahSelesai(lessonCompleted);
+    setPesanSelesai(
+      lessonCompleted ? "Lesson ini sudah selesai." : null
+    );
+    setPesanError(null);
+  }, [lessonId, lessonCompleted]);
+
   if (!lesson) return null;
+
+  async function handleTandaiSelesai() {
+    if (!lesson || menyelesaikan || sudahSelesai) return;
+    setMenyelesaikan(true);
+    setPesanError(null);
+    try {
+      const res = await fetch("/api/student/lesson-complete", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          lessonId: lesson.id,
+          ...(typeof lesson.quizScore === "number"
+            ? { scoreKuis: lesson.quizScore }
+            : {}),
+        }),
+      });
+      const json = (await res.json().catch(() => null)) as {
+        success?: boolean;
+        message?: string;
+        xpDiberikan?: number;
+        totalXp?: number;
+        data?: { xpDiberikan?: number; totalXp?: number };
+      } | null;
+
+      if (!res.ok || !json?.success) {
+        setPesanError(
+          json?.message || "Gagal menandai lesson selesai. Silakan coba lagi."
+        );
+        return;
+      }
+
+      const xpDiberikan = json.data?.xpDiberikan ?? json.xpDiberikan ?? 0;
+      const totalXp = json.data?.totalXp ?? json.totalXp;
+      setSudahSelesai(true);
+      setPesanSelesai(
+        xpDiberikan > 0
+          ? `Lesson selesai! Anda mendapatkan +${xpDiberikan} XP${
+              typeof totalXp === "number" ? ` (total ${totalXp} XP)` : ""
+            }.`
+          : "Lesson ini sudah pernah diselesaikan, XP tidak ditambah lagi."
+      );
+      showToast(
+        xpDiberikan > 0
+          ? `Lesson selesai! +${xpDiberikan} XP`
+          : "Lesson sudah selesai sebelumnya."
+      );
+      await refreshStudentData();
+    } catch {
+      setPesanError("Tidak dapat terhubung ke server. Silakan coba lagi.");
+    } finally {
+      setMenyelesaikan(false);
+    }
+  }
 
   return (
     <div className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-sm flex items-center justify-center p-4 overflow-y-auto">
@@ -204,6 +278,38 @@ export function LessonModal({
             </div>
           </div>
         )}
+
+        {/* Tandai lesson selesai & klaim XP (sekali saja per lesson) */}
+        <div className="border-t border-slate-200 pt-4 space-y-3">
+          {pesanSelesai && (
+            <p className="p-3 rounded-xl bg-emerald-50 border border-emerald-200 text-xs sm:text-sm text-emerald-800 flex items-center gap-2">
+              <CheckCircle2 className="w-4 h-4 shrink-0" />
+              <span>{pesanSelesai}</span>
+            </p>
+          )}
+          {pesanError && (
+            <p className="p-3 rounded-xl bg-rose-50 border border-rose-200 text-xs sm:text-sm text-rose-700">
+              {pesanError}
+            </p>
+          )}
+          <div className="flex justify-end">
+            <button
+              type="button"
+              onClick={handleTandaiSelesai}
+              disabled={menyelesaikan || sudahSelesai}
+              className="btn-primary-tampil text-xs sm:text-sm"
+            >
+              <CheckCircle2 className="w-4 h-4" />
+              <span>
+                {menyelesaikan
+                  ? "Menyimpan..."
+                  : sudahSelesai
+                    ? "Sudah selesai"
+                    : "Tandai selesai"}
+              </span>
+            </button>
+          </div>
+        </div>
       </div>
     </div>
   );

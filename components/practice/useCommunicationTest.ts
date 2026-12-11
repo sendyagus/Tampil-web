@@ -11,10 +11,7 @@ import type {
   TestSubmitRequest,
   UserProfileState,
 } from "@/types";
-import {
-  createDeterministicFallbackResult,
-  pickSupportedAudioMime,
-} from "@/lib/communication-helpers";
+import { pickSupportedAudioMime } from "@/lib/communication-helpers";
 
 interface UseCommunicationTestParams {
   user: UserProfileState;
@@ -52,6 +49,9 @@ export function useCommunicationTest({
   const rafRef = useRef<number | null>(null);
   const waveBarsRef = useRef<HTMLDivElement | null>(null);
   const audioUrlRef = useRef<string | null>(null);
+  // Blob rekaman terakhir, disimpan agar STT dapat dicoba lagi tanpa
+  // merekam ulang bila transkripsi gagal.
+  const lastAudioBlobRef = useRef<Blob | null>(null);
 
   // Bersihkan stream/audioURL saat unmount
   useEffect(() => {
@@ -107,6 +107,7 @@ export function useCommunicationTest({
   };
 
   const transcribeAudio = async (blob: Blob) => {
+    lastAudioBlobRef.current = blob;
     setSttStatus("uploading");
     setSttError(null);
     try {
@@ -120,7 +121,7 @@ export function useCommunicationTest({
       fd.append("language", "id");
 
       const res = await fetch("/api/stt", { method: "POST", body: fd });
-      const data = (await res.json()) as Partial<SttApiResponse> & {
+      const data = ((await res.json().catch(() => null)) ?? {}) as Partial<SttApiResponse> & {
         transcript?: string;
         language?: string;
         code?: string;
@@ -137,19 +138,35 @@ export function useCommunicationTest({
         setSttStatus("done");
         onShowToast("✅ Transkripsi Speech-to-Text (Groq Whisper) selesai.");
       } else {
+        // Gagal secara jujur: transkrip tidak dikarang. Rekaman tetap
+        // tersimpan sehingga pengguna bisa mencoba STT lagi, merekam
+        // ulang, atau mengetik transkrip manual.
         setSttStatus("error");
-        setSttError(data.message || "Gagal mentranskripsi audio.");
+        setSttError(
+          data.message ||
+            "Gagal mentranskripsi audio. Coba lagi, rekam ulang, atau ketik transkrip secara manual."
+        );
         onShowToast(
-          data.message || "STT gagal. Anda dapat mengetik transkrip manual."
+          data.message || "STT gagal. Anda dapat mencoba lagi atau mengetik transkrip manual."
         );
       }
     } catch {
       setSttStatus("error");
       setSttError(
-        "Koneksi ke server STT gagal. Periksa jaringan / GROQ_API_KEY."
+        "Koneksi ke server Speech-to-Text gagal. Periksa jaringan Anda, lalu coba lagi, rekam ulang, atau ketik transkrip secara manual."
       );
-      onShowToast("STT tidak terjangkau. Silakan periksa konfigurasi server.");
+      onShowToast("STT tidak terjangkau. Silakan coba lagi.");
     }
+  };
+
+  /** Mengirim ulang rekaman terakhir ke STT tanpa merekam ulang. */
+  const retryTranscribe = async () => {
+    const blob = lastAudioBlobRef.current;
+    if (!blob) {
+      onShowToast("Belum ada rekaman yang dapat ditranskripsi ulang.");
+      return;
+    }
+    await transcribeAudio(blob);
   };
 
   const startRecording = async () => {
@@ -220,6 +237,8 @@ export function useCommunicationTest({
       setSttStatus("idle");
       setSttError(null);
       setSubmitError(null);
+      setCalculatedResult(null);
+      setShowAiFeedback(false);
       setRecordDuration(0);
       setIsRecording(true);
       recorder.start();
@@ -260,6 +279,9 @@ export function useCommunicationTest({
     setSttStatus("idle");
     setSttError(null);
     setSubmitError(null);
+    setCalculatedResult(null);
+    setShowAiFeedback(false);
+    lastAudioBlobRef.current = null;
     if (audioUrlRef.current) {
       URL.revokeObjectURL(audioUrlRef.current);
       audioUrlRef.current = null;
@@ -292,56 +314,66 @@ export function useCommunicationTest({
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(payload),
       });
-      const json = (await res.json()) as TestSubmitApiResponse;
+      const json = ((await res.json().catch(() => null)) ??
+        {}) as Partial<TestSubmitApiResponse>;
 
       if (res.ok && json.success && json.data) {
+        // Feedback AI (atau catatan kuota feedback habis) sudah diputuskan
+        // dan, bila diberikan, sudah dipotong kuotanya oleh server saat
+        // submit. Membukanya di layar hasil tidak memotong kuota lagi.
+        const feedbackAiDiberikan =
+          json.meta?.feedbackAiDiberikan === true;
         setCalculatedResult(json.data);
+        setShowAiFeedback(true);
         setUser((prev) => ({
           ...prev,
           xp: prev.xp + 25,
           sessionsLeft: Math.max(0, prev.sessionsLeft - 1),
+          aiLeft: feedbackAiDiberikan
+            ? Math.max(0, prev.aiLeft - 1)
+            : prev.aiLeft,
         }));
         setTestStep(4);
         onShowToast(
-          "🎉 Analisis selesai! Communication Index berhasil dihitung (+25 XP)"
+          feedbackAiDiberikan
+            ? "🎉 Analisis selesai! Communication Index berhasil dihitung (+25 XP)"
+            : "Analisis selesai dengan metrik lokal (+25 XP). Kuota feedback AI hari ini sudah habis."
         );
       } else {
-        const message = json.message || "Gagal menghitung hasil analisis.";
+        // Tetap di langkah review: tidak ada hasil karangan yang
+        // ditampilkan, dan tombol analisis yang sama adalah opsi coba lagi.
+        const message =
+          json.message ||
+          "Gagal menghitung hasil analisis. Hasil belum ditampilkan; silakan coba lagi.";
+        setCalculatedResult(null);
         setSubmitError(message);
         onShowToast(message);
       }
     } catch {
-      const dummyRes = createDeterministicFallbackResult();
-      setCalculatedResult(dummyRes);
-      setUser((prev) => ({
-        ...prev,
-        xp: prev.xp + 25,
-        sessionsLeft: Math.max(0, prev.sessionsLeft - 1),
-      }));
-      setTestStep(4);
-      onShowToast("Analisis selesai (+25 XP) [Mode Deterministic]");
+      // Respons server tidak diterima, jadi tidak dapat dipastikan apakah
+      // sesi tersimpan. Jangan menampilkan skor apa pun.
+      const message =
+        "Koneksi ke server gagal sehingga hasil analisis tidak dapat dipastikan dan tidak ditampilkan. Periksa jaringan Anda, lalu coba lagi. Bila ragu sesi sudah tersimpan, periksa riwayat terlebih dahulu agar kuota tidak terpotong dua kali.";
+      setCalculatedResult(null);
+      setSubmitError(message);
+      onShowToast("Analisis gagal terkirim. Silakan coba lagi.");
     } finally {
       setIsSubmittingTest(false);
     }
   };
 
   const handleOpenAiFeedback = () => {
-    if (showAiFeedback) return;
-    if (user.aiLeft <= 0) {
-      onShowToast(
-        "Kuota feedback mendalam AI harian Anda sudah habis (3 per hari)."
-      );
-      return;
-    }
-    setUser((prev) => ({ ...prev, aiLeft: Math.max(0, prev.aiLeft - 1) }));
+    // Feedback sudah diberikan (dan kuotanya dipotong server) saat submit,
+    // atau berisi catatan kuota habis. Menampilkannya tidak memotong kuota.
     setShowAiFeedback(true);
-    onShowToast("Feedback Analisis AI Groq berhasil dimuat (-1 Kuota AI)");
   };
 
   const handleFinishAndReset = () => {
     setTestStep(1);
     setRecordDuration(0);
     setSubmitError(null);
+    setCalculatedResult(null);
+    setShowAiFeedback(false);
   };
 
   return {
@@ -365,6 +397,7 @@ export function useCommunicationTest({
     waveBarsRef,
     startRecording,
     stopRecording,
+    retryTranscribe,
     handleRetake,
     submitTestForAnalysis,
     handleOpenAiFeedback,

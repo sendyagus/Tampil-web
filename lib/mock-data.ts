@@ -9,7 +9,7 @@ import type {
 export const INITIAL_USER_PROFILE: UserProfileState = {
   nama: "Putri Rahmawati",
   status: "Mahasiswa",
-  goal: "Presentasi di Kelas & Diskusi",
+  goals: ["Presentasi di Kelas & Diskusi"],
   birthYear: 2006,
   isAdult: true,
   xp: 245,

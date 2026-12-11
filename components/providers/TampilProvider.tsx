@@ -30,6 +30,7 @@ interface TampilContextValue {
   testSessions: TestSession[];
   isLoadingStudent: boolean;
   studentError: string | null;
+  refreshStudentData: () => Promise<void>;
   showToast: (msg: string) => void;
 }
 

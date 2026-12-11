@@ -1,25 +1,52 @@
 import { NextRequest, NextResponse } from "next/server";
+import { getSessionUser } from "@/lib/auth";
 
 // ============================================================================
 // Speech-to-Text endpoint (PRD Bagian 10.11) — Groq Whisper STT
 // Menerima blob audio dari client (MediaRecorder), meneruskannya ke Groq
 // Audio Transcriptions API, lalu mengembalikan teks transkrip (id-ID).
+// Wajib masuk; kunci Groq hanya ada di server.
 // ============================================================================
 
 const GROQ_STT_URL = "https://api.groq.com/openai/v1/audio/transcriptions";
-const GROQ_STT_MODEL = process.env.GROQ_STT_MODEL || "whisper-large-v3";
 
 export async function POST(req: NextRequest) {
   try {
-    const apiKey = process.env.GROQ_API_KEY;
+    let user: Awaited<ReturnType<typeof getSessionUser>>;
+    try {
+      user = await getSessionUser();
+    } catch (error) {
+      console.error("Gagal memeriksa sesi pengguna:", error);
+      return NextResponse.json(
+        {
+          success: false,
+          code: "SERVER_ERROR",
+          message: "Gagal memeriksa sesi Anda. Coba lagi nanti.",
+        },
+        { status: 500 }
+      );
+    }
+    if (!user) {
+      return NextResponse.json(
+        {
+          success: false,
+          code: "UNAUTHORIZED",
+          message:
+            "Anda harus masuk terlebih dahulu untuk menggunakan Speech-to-Text.",
+        },
+        { status: 401 }
+      );
+    }
 
-    if (!apiKey || apiKey === "gsk_demo_dummy_key" || apiKey.trim().length === 0) {
+    const apiKey = process.env.GROQ_API_KEY?.trim();
+
+    if (!apiKey || apiKey === "gsk_demo_dummy_key") {
       return NextResponse.json(
         {
           success: false,
           code: "MISSING_API_KEY",
           message:
-            "GROQ_API_KEY belum diisi dengan kunci asli. Tambahkan kunci Groq di file .env untuk mengaktifkan Speech-to-Text.",
+            "Speech-to-Text belum tersedia karena GROQ_API_KEY belum diisi di server. Anda tetap dapat mengetik transkrip secara manual.",
         },
         { status: 503 }
       );
@@ -41,16 +68,35 @@ export async function POST(req: NextRequest) {
     const mime = audio.type || "audio/webm";
     const ext = mime.includes("mp4") ? "mp4" : mime.includes("ogg") ? "ogg" : "webm";
     groqForm.append("file", audio, `recording.${ext}`);
-    groqForm.append("model", GROQ_STT_MODEL);
+    groqForm.append("model", process.env.GROQ_STT_MODEL?.trim() || "whisper-large-v3");
     groqForm.append("language", language);
     groqForm.append("response_format", "json");
     groqForm.append("temperature", "0");
 
-    const groqRes = await fetch(GROQ_STT_URL, {
-      method: "POST",
-      headers: { Authorization: `Bearer ${apiKey}` },
-      body: groqForm,
-    });
+    let groqRes: Response;
+    try {
+      groqRes = await fetch(GROQ_STT_URL, {
+        method: "POST",
+        headers: { Authorization: `Bearer ${apiKey}` },
+        body: groqForm,
+        signal: AbortSignal.timeout(60_000),
+      });
+    } catch (error) {
+      const timeout =
+        error instanceof Error &&
+        (error.name === "TimeoutError" || error.name === "AbortError");
+      console.warn("Groq STT tidak terjangkau:", error);
+      return NextResponse.json(
+        {
+          success: false,
+          code: "GROQ_UNREACHABLE",
+          message: timeout
+            ? "Speech-to-Text kehabisan waktu (lebih dari 60 detik). Coba lagi atau ketik transkrip secara manual."
+            : "Speech-to-Text tidak dapat dihubungi. Coba lagi atau ketik transkrip secara manual.",
+        },
+        { status: 502 }
+      );
+    }
 
     if (!groqRes.ok) {
       const errText = await groqRes.text().catch(() => "");
@@ -81,10 +127,13 @@ export async function POST(req: NextRequest) {
 
     return NextResponse.json({ success: true, transcript, language });
   } catch (error: unknown) {
-    const errMessage = error instanceof Error ? error.message : "Internal Server Error";
     console.error("STT route failed:", error);
     return NextResponse.json(
-      { success: false, code: "SERVER_ERROR", message: errMessage },
+      {
+        success: false,
+        code: "SERVER_ERROR",
+        message: "Gagal memproses Speech-to-Text. Coba lagi nanti.",
+      },
       { status: 500 }
     );
   }
